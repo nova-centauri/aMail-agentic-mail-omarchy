@@ -49,3 +49,37 @@ test('plain-text mail is safely escaped before it reaches an HTML reader', () =>
   assert.match(html, /Hello &amp; goodbye/);
   assert.match(html, /<br>/);
 });
+
+test('nested links and images preserve encoded text and issue tokens in document order', () => {
+  const { html } = sanitizeEmailHtml([
+    '<table><tr><td><a href="https://shop.example/?a=1&amp;b=2">',
+    '<img src="https://shop.example/first?a=1&amp;b=2" alt="Parts &amp; tools">',
+    '</a></td></tr></table>',
+    '<img src="https://shop.example/second">',
+    '<a href="mailto:parts@example.test">Email</a>',
+  ].join(''));
+  assert.match(html, /target="_blank" rel="noopener noreferrer"/);
+  assert.match(html, /<a href="mailto:parts@example.test">Email<\/a>/);
+  assert.match(html, /alt="Parts &amp; tools"/);
+  assert.doesNotMatch(html, /\ssrc=/);
+  const requests = [];
+  const hydrated = hydrateRemoteContent(html, { issueToken: (url) => String(requests.push(url)) });
+  assert.deepEqual(requests, ['https://shop.example/first?a=1&b=2', 'https://shop.example/second']);
+  assert.equal(hydrated.remoteImageCount, 2);
+  assert.doesNotMatch(hydrated.html, /&amp;amp;|\ssrc=/);
+});
+
+test('only matching inline attachments and safe embedded bitmaps acquire an image source', () => {
+  const { html } = sanitizeEmailHtml([
+    '<img src="CID:Photo@Example.test"><img src="cid:missing@example.test">',
+    '<img src="data:image/png;base64,b2s="><img src="data:text/plain;base64,b2s=">',
+  ].join(''));
+  const result = hydrateCidImages(html, [{
+    contentId: '<photo@example.test>',
+    url: '/api/content/attachment?token=test',
+  }]);
+  assert.equal(result.html.match(/\ssrc=/g)?.length, 2);
+  assert.match(result.html, /src="\/api\/content\/attachment\?token=test"/);
+  assert.match(result.html, /src="data:image\/png;base64,b2s="/);
+  assert.doesNotMatch(result.html, /data:text|src="cid:/i);
+});

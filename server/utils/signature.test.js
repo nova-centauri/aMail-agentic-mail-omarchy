@@ -81,3 +81,15 @@ test('sanitizeComposeHtml strips scripts from outbound message bodies', () => {
   assert.doesNotMatch(html, /<script/i);
   assert.doesNotMatch(html, /javascript:/i);
 });
+
+test('document signatures omit header text and preserve encoded ampersands', () => {
+  const document = '<html><head><title>Export</title></head><body><p>Studio &amp; Team</p></body></html>';
+  assert.equal(extractHtmlDocumentBody(document), '<p>Studio &amp; Team</p>');
+  assert.equal(renderSignatureForSend(document).text, 'Studio & Team');
+});
+
+test('text signatures put line breaks after formatted blocks and table rows', () => {
+  const signature = '<div>Studio<br>Sales <b>office</b></div>'
+    + '<table><tr><td>North&nbsp;Desk</td></tr><tr><td>West</td></tr></table>';
+  assert.equal(signatureToPlainText(signature), 'Studio\nSales office\nNorth Desk\nWest');
+});

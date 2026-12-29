@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 — 2026-12-29
+
+- Updated the bundled server and build dependencies. The server now uses parse5 directly for message HTML, inline attachments and signatures.
+- Added regression tests for image privacy, attachment matching and text signatures.
+- Client mode still connects to the same hub. If you run the bundled server, follow the [server update steps](docs/upgrade-omarchy-plugin.md#server-mode) to rebuild its separate installation.
+
 ## 0.3.0 — 2026-10-17
 
 Gentle client for shared aMail hubs. The 0.2.0 daemon could pin a self-hosted server at 100% CPU: three (or more) desktops polling every 10s, syncing every 45s, overlapping `GET /api/accounts`, a ~3s `GET /api/messages`, and `POST /api/sync`, all as `User-Agent: node`.

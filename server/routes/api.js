@@ -1,5 +1,5 @@
 import express from 'express';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import { readSignedToken, timingSafeMatch } from '../services/crypto.js';
 import { hydrateCidImages, hydrateRemoteContent } from '../services/message-html.js';
 import {

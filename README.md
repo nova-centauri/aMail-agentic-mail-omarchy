@@ -4,7 +4,7 @@ aMail is a self-hosted mail client that holds all of your inboxes in one place a
 
 It is **agentic first**: alongside the human read/unread state, every message carries an **analyzed / not yet analyzed** flag that agents set as they process mail. Ask for `is:unanalyzed`, do the work, mark it analyzed, and nothing gets handled twice — by an agent or by you.
 
-aMail is the open-source continuation of GigaMail and upgrades existing GigaMail installations in place.
+This public repository contains the Omarchy plugin and its bundled server. The server can upgrade an existing GigaMail installation in place. See the [upgrade guide](docs/upgrade-omarchy-plugin.md) for steps specific to each mode.
 
 > aMail is an independent project. It is not affiliated with Google, Gmail, Apple, or Microsoft.
 

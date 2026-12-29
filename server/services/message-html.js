@@ -1,5 +1,5 @@
 import sanitizeHtml from 'sanitize-html';
-import { load as loadHtml } from 'cheerio';
+import { parseFragment, serialize } from 'parse5';
 
 const ALLOWED_DATA_IMAGE = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
 const MAX_EMBEDDED_IMAGE_LENGTH = 1_500_000;
@@ -55,6 +55,26 @@ export function textSnippet(value, maxLength = 220) {
   return plain.length > maxLength ? `${plain.slice(0, maxLength - 1).trimEnd()}…` : plain;
 }
 
+// Use the HTML parser's native attribute lists. Visiting in document order keeps
+// token issuance stable, including for images inside nested layout tables.
+function rewriteMailAttributes(markup, { link, image }) {
+  const fragment = parseFragment(String(markup || ''));
+  const nodes = fragment.childNodes.slice().reverse();
+  while (nodes.length) {
+    const node = nodes.pop();
+    const children = node.childNodes;
+    if (children) {
+      for (let i = children.length - 1; i >= 0; i--) nodes.push(children[i]);
+    }
+    const edit = node.tagName === 'a' ? link : node.tagName === 'img' ? image : null;
+    if (!edit) continue;
+    const attrs = Object.fromEntries(node.attrs.map(({ name, value }) => [name, value]));
+    edit(attrs);
+    node.attrs = Object.entries(attrs).map(([name, value]) => ({ name, value }));
+  }
+  return serialize(fragment);
+}
+
 /**
  * Sanitizes a mail body without loading a single remote byte. External images
  * are retained as inert placeholders; they receive a signed proxied URL only
@@ -62,79 +82,62 @@ export function textSnippet(value, maxLength = 220) {
  */
 export function sanitizeEmailHtml(value) {
   const cleaned = sanitizeHtml(String(value || ''), sanitizerOptions);
-  const $ = loadHtml(cleaned, null, false);
   let remoteImageCount = 0;
   let trackerCount = 0;
-
-  $('a').each((_, anchor) => {
-    const href = $(anchor).attr('href');
-    if (!href || !isHttpUrl(href)) return;
-    $(anchor).attr('target', '_blank');
-    $(anchor).attr('rel', 'noopener noreferrer');
-  });
-
-  $('img').each((_, image) => {
-    const element = $(image);
-    const source = element.attr('src') || '';
-
-    if (isHttpUrl(source)) {
-      const tracker = isLikelyTracker(source, element.attr('width'), element.attr('height'));
-      remoteImageCount += 1;
-      if (tracker) trackerCount += 1;
-      element.removeAttr('src');
-      element.attr('data-remote-url', source);
-      element.attr('data-remote-blocked', tracker ? 'tracker' : 'image');
-      element.attr('loading', 'lazy');
-      element.attr('referrerpolicy', 'no-referrer');
-      if (!element.attr('alt')) element.attr('alt', tracker ? 'Tracking image blocked' : 'Remote image blocked');
-      return;
-    }
-
-    if (source.toLowerCase().startsWith('cid:')) {
-      const cid = source.slice(4).replace(/^<|>$/g, '');
-      element.removeAttr('src');
-      element.attr('data-cid', cid);
-      if (!element.attr('alt')) element.attr('alt', 'Inline image');
-      return;
-    }
-
-    if (source.startsWith('data:')) {
-      if (!ALLOWED_DATA_IMAGE.test(source) || source.length > MAX_EMBEDDED_IMAGE_LENGTH) {
-        element.removeAttr('src');
-        element.attr('alt', 'Unsafe embedded image removed');
+  const html = rewriteMailAttributes(cleaned, {
+    link(attrs) {
+      if (isHttpUrl(attrs.href)) {
+        attrs.target = '_blank';
+        attrs.rel = 'noopener noreferrer';
       }
-      return;
-    }
-
-    element.removeAttr('src');
-    if (!element.attr('alt')) element.attr('alt', 'Inline image unavailable');
+    },
+    image(attrs) {
+      const source = attrs.src || '';
+      // Every image starts inert. Only a bounded embedded bitmap keeps its src.
+      delete attrs.src;
+      if (isHttpUrl(source)) {
+        const tracker = isLikelyTracker(source, attrs.width, attrs.height);
+        remoteImageCount += 1;
+        if (tracker) trackerCount += 1;
+        attrs['data-remote-url'] = source;
+        attrs['data-remote-blocked'] = tracker ? 'tracker' : 'image';
+        attrs.loading = 'lazy';
+        attrs.referrerpolicy = 'no-referrer';
+        attrs.alt ||= tracker ? 'Tracking image blocked' : 'Remote image blocked';
+      } else if (/^cid:/i.test(source)) {
+        attrs['data-cid'] = source.slice(4).replace(/^<|>$/g, '');
+        attrs.alt ||= 'Inline image';
+      } else if (source.startsWith('data:')) {
+        if (source.length <= MAX_EMBEDDED_IMAGE_LENGTH && ALLOWED_DATA_IMAGE.test(source)) {
+          attrs.src = source;
+        } else {
+          attrs.alt = 'Unsafe embedded image removed';
+        }
+      } else {
+        attrs.alt ||= 'Inline image unavailable';
+      }
+    },
   });
-
-  return {
-    html: $.root().html() || '',
-    remoteImageCount,
-    trackerCount,
-  };
+  return { html, remoteImageCount, trackerCount };
 }
 
 export function hydrateRemoteContent(html, { issueToken }) {
-  const $ = loadHtml(String(html || ''), null, false);
-  let count = 0;
-  $('img[data-remote-url]').each((_, image) => {
-    const element = $(image);
-    // A deliberate "load images" action must never turn known tracking pixels
-    // back on. These stay inert even when ordinary remote images are fetched
-    // through the privacy relay.
-    if (element.attr('data-remote-blocked') === 'tracker') return;
-    const source = element.attr('data-remote-url');
-    if (!source || !isHttpUrl(source)) {
-      element.removeAttr('data-remote-url');
-      return;
-    }
-    element.attr('data-remote-content', `/api/content/remote?token=${encodeURIComponent(issueToken(source))}`);
-    count += 1;
+  let remoteImageCount = 0;
+  const hydrated = rewriteMailAttributes(html, {
+    image(attrs) {
+      // Never issue a relay URL for a tracking pixel, even on an explicit load.
+      if (attrs['data-remote-blocked'] === 'tracker') return;
+      const url = attrs['data-remote-url'];
+      if (url === undefined) return;
+      if (!isHttpUrl(url)) {
+        delete attrs['data-remote-url'];
+        return;
+      }
+      attrs['data-remote-content'] = `/api/content/remote?token=${encodeURIComponent(issueToken(url))}`;
+      remoteImageCount += 1;
+    },
   });
-  return { html: $.root().html() || '', remoteImageCount: count };
+  return { html: hydrated, remoteImageCount };
 }
 
 function normalizeCid(value) {
@@ -146,18 +149,18 @@ function normalizeCid(value) {
  * remote fetches, so they can render as soon as a message is opened.
  */
 export function hydrateCidImages(html, attachments = []) {
-  const $ = loadHtml(String(html || ''), null, false);
   const byCid = new Map();
   for (const attachment of attachments) {
     const cid = normalizeCid(attachment?.contentId);
     if (cid && attachment.url) byCid.set(cid, attachment);
   }
-  $('img[data-cid]').each((_, image) => {
-    const element = $(image);
-    const attachment = byCid.get(normalizeCid(element.attr('data-cid')));
-    if (!attachment?.url) return;
-    element.attr('src', attachment.url);
-    element.attr('referrerpolicy', 'no-referrer');
+  const hydrated = rewriteMailAttributes(html, {
+    image(attrs) {
+      const attachment = byCid.get(normalizeCid(attrs['data-cid']));
+      if (!attachment) return;
+      attrs.src = attachment.url;
+      attrs.referrerpolicy = 'no-referrer';
+    },
   });
-  return { html: $.root().html() || '' };
+  return { html: hydrated };
 }

@@ -1,4 +1,4 @@
-import { load as loadHtml } from 'cheerio';
+import { parse, parseFragment, serialize } from 'parse5';
 import sanitizeHtml from 'sanitize-html';
 import { ValidationError } from '../errors.js';
 
@@ -93,9 +93,10 @@ export function extractHtmlDocumentBody(raw) {
   const source = String(raw || '').replace(/^\uFEFF/, '');
   if (!source.trim()) return '';
   if (!/<html[\s>]|<body[\s>]/i.test(source)) return source.trim();
-  const $ = loadHtml(source);
-  const body = $('body');
-  return String(body.length ? body.html() ?? '' : source).trim();
+  const document = parse(source);
+  const html = document.childNodes.find((node) => node.tagName === 'html');
+  const body = html?.childNodes.find((node) => node.tagName === 'body');
+  return body ? serialize(body).trim() : source.trim();
 }
 
 export function sanitizeSignatureHtml(value) {
@@ -108,19 +109,31 @@ export function sanitizeComposeHtml(value) {
   return sanitizeSignatureHtml(extractHtmlDocumentBody(raw));
 }
 
+const lineBreakTags = new Set(['br', 'p', 'div', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'blockquote']);
+
 export function signatureToPlainText(value) {
   const raw = String(value || '');
   if (!raw.trim()) return '';
   if (!looksLikeHtml(raw)) return raw.replace(/\r\n/g, '\n').trim();
-  const $ = loadHtml(sanitizeSignatureHtml(raw) || raw, null, false);
-  $('br').replaceWith('\n');
-  $('p, div, tr, h1, h2, h3, h4, h5, h6, li, blockquote').append('\n');
-  const text = ($('body').length ? $('body').text() : $.root().text())
+  const parts = [];
+  const pending = [parseFragment(sanitizeSignatureHtml(raw))];
+  while (pending.length) {
+    const node = pending.pop();
+    if (node === '\n') {
+      parts.push('\n');
+    } else if (node.nodeName === '#text') {
+      parts.push(node.value);
+    } else if (node.childNodes) {
+      // Add each block's newline after its children, before the next sibling.
+      if (lineBreakTags.has(node.tagName)) pending.push('\n');
+      for (let i = node.childNodes.length - 1; i >= 0; i--) pending.push(node.childNodes[i]);
+    }
+  }
+  return parts.join('')
     .replace(/\u00a0/g, ' ')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  return text;
 }
 
 export function normalizeStoredSignature(value) {
